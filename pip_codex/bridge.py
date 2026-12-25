@@ -93,6 +93,7 @@ class Bridge:
             await asyncio.sleep(2); n += 1
             if self.store.device() != dev or self.store.invite():
                 return await ws.close()
+            await asyncio.to_thread(relay.send_left, self.store)
             if n % 12 == 0:
                 if time.monotonic() - self.heard > 70:
                     return await ws.close()

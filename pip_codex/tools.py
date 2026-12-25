@@ -71,10 +71,12 @@ def use(store: Store, name: str, a: dict) -> str:
             return f"The card was not sent: {e}"
         words, mid = cards.plain(card), uuid.uuid4().hex; store.save_card(mid, words)
         try:
-            tell(store, {"k": "card", "card": card, "text": words, "at": int(time.time() * 1000)}, push=True, mid=mid)
+            gone = relay.send(store, {"k": "card", "card": card, "text": words, "at": int(time.time() * 1000)}, push=True, mid=mid)
         except relay.RelayError as e:
             return f"The card was not sent: {e}"
         store.said("Card: " + words)
+        if not gone:
+            return "The card could not leave from here yet. It is saved and goes out by itself as soon as the line is back, so do not send it again. Say that it may take a moment."
         return "The card is on the phone. " + ("The answer will arrive as a message from the user. Do not act on it before then, and do not repeat the card in words." if card["actions"] or card["layout"] == "choose" else "Do not repeat it in words.")
     if name == "pip_watch":
         return proactive.watch(store, a.get("action", "list"), a.get("text", ""), a.get("due", ""), a.get("id", 0))
@@ -85,7 +87,7 @@ def use(store: Store, name: str, a: dict) -> str:
         if a.get("remember", "").strip():
             soul.remember(store.dir, a["remember"])
         try:
-            tell(store, {"k": "prefs"} | p)
+            relay.send(store, {"k": "prefs"} | p, patience=0)
         except relay.RelayError:
             pass
         return f"Done. Temperament {p['temper']}, writing first: {p['reach']}. It counts from the next message."
