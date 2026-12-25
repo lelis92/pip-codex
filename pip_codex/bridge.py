@@ -351,7 +351,7 @@ class Bridge:
             p = self.store.prefs(); hours = proactive.times(p).split()[1].split(","); slot = now.strftime("%Y-%m-%d %H")
             if str(now.hour) in hours and now.minute >= 10 and slot != looked:
                 looked = slot; log.info("looking in")
-                self.queue.put_nowait(([{"type": "text", "text": "\n\n".join(x for x in (proactive.PROMPT, proactive.LEVEL[p["reach"]]) if x)}], True))
+                self.queue.put_nowait(([{"type": "text", "text": proactive.ask(p)}], True))
 
 
 def forget(store: Store) -> None:
