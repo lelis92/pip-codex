@@ -149,13 +149,14 @@ class Bridge:
                 return await self._say("[[calm]] Fresh page. What's on your mind?")
             if word == "/stop":
                 return await self._interrupt()
+            feel = soul.MOODS.get(str(b.get("feel", ""))) if self.store.prefs()["own"] else None
             out = [{"type": "text", "text": text}] if text else []
             for f in b.get("files", [])[:10]:
                 if got := self._file(f):
                     path, mime = got
                     out.append({"type": "localImage", "path": path} if mime.startswith("image/") else {"type": "localAudio", "path": path} if mime.startswith("audio/") else {"type": "text", "text": f"I sent you a file: {path}"})
             if out:
-                await self._hear(out)
+                await self._hear(([{"type": "text", "text": f"(Pip's own mood just now: {feel}. Let it colour the words lightly; don't mention it.)"}] if feel else []) + out)
 
     def _file(self, f: dict) -> tuple[str, str] | None:
         got = self.parts.pop(str(f.get("f")), None)
