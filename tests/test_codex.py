@@ -48,6 +48,9 @@ def test_tools(tmp_path):
     assert tools.use(s, "pip_remind", {"action": "cancel", "id": 1}) == "Cancelled." and "temperament dry" in tools.use(s, "pip_self", {"temperament": "dry"}).lower()
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + os.urandom(700_000)
+
+
 def script(text, body):
     if "train" in text and "answered" not in text: return "pip_card", {"kind": "train", "title": "Porto to Lisbon", "start": "09:40", "end": "12:52", "total": "31 euro", "actions": [{"label": "Buy it", "style": "hold"}]}
     if "touch " in text: return "exec_command", {"cmd": text[text.index("touch "):], "sandbox_permissions": "require_escalated", "justification": "You asked for this file."}
@@ -69,6 +72,13 @@ async def flow(fake):
         await ask("Who are you, in one sentence?"); b = await final(); print("WHO  ", b.get("mood"), b["text"][:200])
         await ask("Show me a train card: Porto to Lisbon tomorrow 09:40, arrives 12:52, 31 euro, with a hold button to buy it."); b = await ph.get("card"); print("CARD ", b["card"]["title"], b["card"]["layout"], b["card"]["actions"]); cid = b["id"]; await final()
         await ph.put({"k": "act", "card": cid, "label": "Buy it"}); b = await final(); print("ACT  ", b["text"][-120:])
+        parts = {}
+        # Codex drops pictures from a scripted AI, so its own report of a finished one is replayed here
+        if fake: await br._note("item/completed", {"threadId": br.thread, "item": {"type": "imageGeneration", "id": "x", "status": "completed", "result": base64.b64encode(PNG).decode(), "failure": None, "savedPath": None}})
+        else: await ask("Draw me a small picture of a tulip.")
+        while (b := await ph.get("part", "say", when=lambda b: b["k"] == "part" or b.get("media"), tries=150))["k"] == "part": parts[b["i"]] = base64.b64decode(b["b"])
+        pic = b"".join(parts[i] for i in sorted(parts)); print("DRAW ", len(pic), b["media"]["mime"]); assert len(pic) == b["media"]["size"] and (pic == PNG if fake else len(pic) > 10_000)
+        if not fake: await final()
         for answer in ("deny", "once"):
             f = Path.home() / f"pip-codex-test-{os.getpid()}"; await ask(f"Run exactly this, asking for permission if you need it: touch {f}"); b = await ph.get("ask"); print("ASK  ", b["kind"], b["text"][:200])
             await ph.put({"k": "answer", "ref": b["ref"], "value": "always"}); assert not (await ph.get("settled"))["ok"], "only offered choices count"
