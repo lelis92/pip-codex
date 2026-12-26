@@ -30,6 +30,10 @@ It knows what you tell it, and what the apps and tools you connected to Codex ca
 
 ## Updating
 
+It updates itself: a few times a day it asks the relay for the newest version number, fetches it from this repository, checks that it starts, and restarts when nothing is going on. That means it runs new code from here without asking. Add `--no-update` to `run`, `connect` or `autostart` to do it by hand instead.
+
+By hand, or from a version before 0.3.0:
+
 If it was installed for good: `uv tool upgrade pip-codex`, then restart it. On Linux: `systemctl --user restart pip-codex`. On macOS: `launchctl kickstart -k gui/$(id -u)/dev.pip.codex`.
 
 If it runs with `uvx`: stop that one process, then start `uvx --refresh --from git+https://github.com/lelis92/pip-codex pip-codex run` in the background. The phone stays connected; no new link is needed.

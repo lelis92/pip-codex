@@ -108,3 +108,10 @@ def test_with_a_fake_model(monkeypatch, tmp_path):
 @pytest.mark.skipif(not os.environ.get("PIP_LIVE"), reason="uses your Codex allowance")
 def test_live():
     asyncio.run(flow(None))
+
+
+def test_plain_words():
+    from pip_codex import renew
+    from pip_codex.bridge import busy
+    assert busy({"type": "commandExecution", "commandActions": [{"type": "read"}]}) == "I'm reading something." and busy({"type": "commandExecution"}) == "I'm working on your computer."
+    assert busy({"type": "mcpToolCall", "server": "gmail", "tool": "search"}) == "I'm looking at your mail." and busy({"type": "reasoning"}) == "" and renew.newer("0.3.0", "0.2.1")

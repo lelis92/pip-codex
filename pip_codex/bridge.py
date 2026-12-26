@@ -3,7 +3,7 @@ import asyncio, base64, logging, mimetypes, os, random, sys, time, uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 import aiohttp
-from . import bells, naming, proactive, relay, soul, tools
+from . import bells, doing, naming, proactive, relay, renew, soul, tools
 from .codex import Codex, CodexError
 from .seal import Channel, unb64
 from .store import Store
@@ -34,8 +34,21 @@ def due(items: list[dict], now: datetime) -> tuple[list[dict], list[dict]]:
     return say, keep
 
 
+def busy(item: dict) -> str:
+    """What Codex has just begun, in plain words. Nothing for what is not worth a word."""
+    kind = item.get("type")
+    if kind == "commandExecution":
+        does = {a.get("type") for a in item.get("commandActions") or []}
+        return doing.words("search_files" if "search" in does or "listFiles" in does else "read_file" if does == {"read"} else "terminal")
+    if kind in ("mcpToolCall", "dynamicToolCall"):
+        return doing.words(f"{item.get('server') or ''}_{item.get('tool')}" if item.get("server") != "pip" else str(item.get("tool")))
+    name = {"fileChange": "write_file", "webSearch": "web_search", "imageGeneration": "image_generate", "imageView": "vision", "collabAgentToolCall": "delegate"}.get(kind)
+    return doing.words(name) if name else ""
+
+
 class Bridge:
-    def __init__(self, store: Store, work: Path) -> None:
+    def __init__(self, store: Store, work: Path, renews: bool = True) -> None:
+        self.renews, self.nudge, self.next = renews, asyncio.Event(), []  # next: the command of a newer version, once there is one
         self.store, self.work = store, work
         self.codex = Codex(self._note, self._ask); self.lock = asyncio.Lock()
         self.ws = None; self.ch: Channel | None = None
@@ -46,13 +59,48 @@ class Bridge:
 
     # ---- the phone
     async def run(self) -> None:
-        jobs = [asyncio.create_task(f()) for f in (self._phone, self._talk, self._clock)]
+        jobs = [asyncio.create_task(f()) for f in (self._phone, self._talk, self._clock, self._keep)]
         try:
-            await asyncio.gather(*jobs)
+            await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            for j in jobs:
+                if j.done():
+                    j.result()
         finally:
             for j in jobs:
                 j.cancel()
             await asyncio.gather(*jobs, return_exceptions=True); await self.codex.stop()
+
+    async def _keep(self) -> None:
+        """Returns only when a newer version is ready and nothing is going on; then this one makes room."""
+        wait = 90.0
+        while True:
+            try:
+                await asyncio.wait_for(self.nudge.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
+            self.nudge.clear(); wait = 6 * 3600.0; dev = self.store.device()
+            if not self.renews or not dev or not renew.way():
+                continue
+            try:
+                async with aiohttp.ClientSession(trust_env=True) as s, s.get(dev["relay"] + "/halves.json", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    there = str((await r.json(content_type=None)).get("codex", "0")) if r.status == 200 else "0"
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, AttributeError):
+                wait = 1800.0; continue
+            if not renew.newer(there):
+                continue
+            cmd = await renew.fetch()
+            if not cmd:
+                continue
+            while self.turn or self.asks or self.parts or not self.queue.empty() or (self.done and not self.done.done()):
+                await asyncio.sleep(2)
+            self.next = cmd
+            return
+
+    def _half(self) -> dict:
+        return {"k": "half", "v": renew.VERSION, "of": "Codex"} | ({} if self.renews and renew.way() else {"how": "hand"})
+
+    async def _who(self) -> None:
+        await self._tell(self._half()); await self._tell({"k": "you", "name": soul.called(self.store.dir)})
 
     async def _phone(self) -> None:
         wait = 1.0
@@ -132,14 +180,21 @@ class Bridge:
             await self._tell({"k": "settled", "ref": b.get("ref"), "ok": ok, "value": v})
         elif kind == "app":
             first = self.store.app() == 0; self.store.save_app(int(b["v"]))
+            await self._who()
             await self._tell({"k": "host", "name": naming.computer("", "Codex")}); await self._tell({"k": "prefs"} | self.store.prefs())
             if first and int(b["v"]) < bells.APP:
                 self.queue.put_nowait(([{"type": "text", "text": proactive.HELLO}], False))
         elif kind == "met":
             name, wants = " ".join(str(b.get("name", "")).split())[:40], [" ".join(str(w).split())[:60] for w in (b.get("wants") or [])[:8]]
             await asyncio.to_thread(soul.know, self.store.dir, name, wants)
+            if b.get("shy") and not name:
+                soul.call(self.store, "-")
             if not b.get("spoke"):
-                self.queue.put_nowait(([{"type": "text", "text": proactive.met(name, wants)}], False))
+                self.queue.put_nowait(([{"type": "text", "text": proactive.met(name or soul.called(self.store.dir), wants, bool(b.get("shy")))}], False))
+        elif kind == "half":
+            if b.get("go"):
+                self.nudge.set()
+            await self._who()
         elif kind == "alarms":
             await asyncio.to_thread(bells.heard, self.store, b.get("items") or [])
         elif kind == "prefs":
@@ -165,6 +220,8 @@ class Bridge:
                 if got := self._file(f):
                     path, mime = got
                     out.append({"type": "localImage", "path": path} if mime.startswith("image/") else {"type": "localAudio", "path": path} if mime.startswith("audio/") else {"type": "text", "text": f"I sent you a file: {path}"})
+            if out and (ask := soul.nameless(self.store)):
+                out = [{"type": "text", "text": f"({ask})"}, *out]
             if out:
                 await self._hear(([{"type": "text", "text": f"(Pip's own mood just now: {feel}. Let it colour the words lightly; don't mention it.)"}] if feel else []) + out)
 
@@ -298,6 +355,8 @@ class Bridge:
             return
         elif what == "item/started":
             self.items[p["item"]["id"]] = p["item"] | {"text": "", "mid": "", "at": 0.0}
+            if not self.quiet and (say := busy(p["item"])):
+                await self._live({"k": "doing", "text": say})
         elif what == "item/agentMessage/delta":
             i = self.items.setdefault(p["itemId"], {"text": "", "mid": "", "at": 0.0}); i["text"] += p["delta"]
             if self.quiet or i.get("phase") == "commentary" or time.monotonic() - i["at"] < .25:
@@ -313,6 +372,8 @@ class Bridge:
         elif what == "item/completed" and p["item"]["type"] == "agentMessage":
             i = self.items.get(p["item"]["id"], {}); text = p["item"].get("text", "")
             if (p["item"].get("phase") or i.get("phase")) == "commentary" or not text.strip():
+                if text.strip() and not self.quiet:
+                    await self._live({"k": "doing", "text": soul.feel(text)[1][:400]})  # his own words for what he is about to do
                 return
             self.last = text
             if self.quiet:

@@ -1,7 +1,7 @@
 """pip-codex connect, run, status, forget, autostart."""
 import argparse, asyncio, fcntl, logging, os, platform, shutil, subprocess, sys, time
 from pathlib import Path
-from . import relay, tools
+from . import relay, renew, tools
 from .bridge import Bridge, forget
 from .store import Store
 
@@ -20,15 +20,21 @@ def _alone(store: Store):
         f.close(); return None
 
 
-def _run(store: Store, work: Path) -> None:
-    work.mkdir(parents=True, exist_ok=True)
+def _run(store: Store, work: Path, renews: bool) -> None:
+    work.mkdir(parents=True, exist_ok=True); b: list[Bridge] = []
+
+    async def go() -> None:
+        b.append(Bridge(store, work, renews)); await b[0].run()
     try:
-        asyncio.run(Bridge(store, work).run())
+        asyncio.run(go())
     except KeyboardInterrupt:
-        pass
+        return
+    if b and b[0].next:  # the new version takes this one's place, in the same process, so whatever started it need not know
+        sys.stdout.flush(); sys.stderr.flush()
+        os.execvp(b[0].next[0], [*b[0].next, "run", "--folder", str(work), "--data", str(store.dir)])
 
 
-def connect(store: Store, work: Path, url: str) -> None:
+def connect(store: Store, work: Path, url: str, renews: bool) -> None:
     if not shutil.which("codex"):
         sys.exit("Codex is not installed on this computer, or not on the PATH.")
     if subprocess.run(["codex", "login", "status"], capture_output=True).returncode:
@@ -42,24 +48,25 @@ def connect(store: Store, work: Path, url: str) -> None:
     print(f"Open this link on the phone with Pip installed, or scan the code. It works once, for 15 minutes:\n\n  {link}\n", flush=True)
     lock = _alone(store)
     if lock:
-        print("Keep this running: it is what connects Codex to the phone.", flush=True); return _run(store, work)
+        print("Keep this running: it is what connects Codex to the phone.", flush=True); return _run(store, work, renews)
     while store.invite() and store.device() == before:
         time.sleep(1)
     print(f"Connected to {d['phone']}." if (d := store.device()) and d != before else "Nobody connected. Run it again for a new link.")
 
 
-def autostart(work: Path) -> None:
+def autostart(work: Path, renews: bool) -> None:
+    extra = [] if renews else ["--no-update"]
     exe = shutil.which("pip-codex")
     if not exe or "/uv/tools/" not in str(Path(exe).resolve()):
         sys.exit("First install it for good: uv tool install git+https://github.com/lelis92/pip-codex")
     if platform.system() == "Linux":
         UNIT.parent.mkdir(parents=True, exist_ok=True)
-        UNIT.write_text(f"[Unit]\nDescription=Pip for Codex\n\n[Service]\nExecStart=\"{exe}\" run --folder \"{work}\"\nEnvironment=\"PATH={os.environ['PATH']}\"\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n")
+        UNIT.write_text(f"[Unit]\nDescription=Pip for Codex\n\n[Service]\nExecStart=\"{exe}\" run --folder \"{work}\"{" --no-update" if not renews else ""}\nEnvironment=\"PATH={os.environ['PATH']}\"\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True); subprocess.run(["systemctl", "--user", "enable", "--now", "pip-codex"], check=True)
     elif platform.system() == "Darwin":
         import plistlib
         PLIST.parent.mkdir(parents=True, exist_ok=True)
-        PLIST.write_bytes(plistlib.dumps({"Label": "dev.pip.codex", "ProgramArguments": [exe, "run", "--folder", str(work)], "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "EnvironmentVariables": {"PATH": os.environ["PATH"]}}))
+        PLIST.write_bytes(plistlib.dumps({"Label": "dev.pip.codex", "ProgramArguments": [exe, "run", "--folder", str(work), *extra], "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "EnvironmentVariables": {"PATH": os.environ["PATH"]}}))
         subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(PLIST)], check=True)
     else:
         sys.exit("Starting by itself works on Linux and macOS only.")
@@ -68,23 +75,27 @@ def autostart(work: Path) -> None:
 
 def main() -> None:
     a = argparse.ArgumentParser(prog="pip-codex", description="Connects your own Codex to Pip on your phone")
-    a.add_argument("what", choices=["connect", "run", "status", "forget", "autostart", "tools"])
+    a.add_argument("what", choices=["connect", "run", "status", "forget", "autostart", "tools", "version"])
     a.add_argument("--folder", type=Path, default=Path.home() / "Pip", help="where Codex may write without asking (default: ~/Pip)")
     a.add_argument("--relay", default=HOME); a.add_argument("--data", type=Path, default=DATA, help=argparse.SUPPRESS)
+    a.add_argument("--no-update", action="store_true", help="never fetch newer versions of pip-codex by itself")
     o = a.parse_args(); store = Store(o.data)
     if o.what == "tools":
         return tools.serve(o.data)
+    if o.what == "version":
+        print(renew.VERSION); return
+    renews = not o.no_update
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stderr)
     work = o.folder.expanduser().resolve()
     if o.what == "connect":
-        connect(store, work, o.relay.rstrip("/"))
+        connect(store, work, o.relay.rstrip("/"), renews)
     elif o.what == "run":
         if not (lock := _alone(store)):
             sys.exit("Pip is already running for Codex.")
-        _run(store, work)
+        _run(store, work, renews)
     elif o.what == "status":
         d = store.device(); print(f"Connected to {d['phone']}." if d else "No phone is connected.")
     elif o.what == "forget":
         forget(store); print("Disconnected.")
     elif o.what == "autostart":
-        autostart(work)
+        autostart(work, renews)
