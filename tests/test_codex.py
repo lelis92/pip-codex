@@ -115,3 +115,13 @@ def test_plain_words():
     from pip_codex.bridge import busy
     assert busy({"type": "commandExecution", "commandActions": [{"type": "read"}]}) == "I'm reading something." and busy({"type": "commandExecution"}) == "I'm working on your computer."
     assert busy({"type": "mcpToolCall", "server": "gmail", "tool": "search"}) == "I'm looking at your mail." and busy({"type": "reasoning"}) == "" and renew.newer("0.3.0", "0.2.1")
+
+
+def test_pictures_and_timers(tmp_path, monkeypatch):
+    from pip_codex import pictures, tools
+    from pip_codex.store import Store
+    s = Store(tmp_path); sent = []; monkeypatch.setattr(tools, "tell", lambda st, b, **k: sent.append(b)); monkeypatch.setattr(pictures, "fetch", lambda u: (b"x" * 700_000, "jpg"))
+    assert "in the chat" in tools.use(s, "pip_show", {"url": "https://example.com/a.jpg", "words": "Look"}); assert [b["k"] for b in sent] == ["part"] * 3 + ["say"] and sent[-1]["media"]["mime"] == "image/jpeg" and sent[-1]["text"] == "Look"
+    def no(u): raise ValueError("nope")
+    monkeypatch.setattr(pictures, "fetch", no); assert "Not shown: nope" in tools.use(s, "pip_show", {"url": "https://example.com"})
+    assert "Planned, number" in tools.use(s, "pip_remind", {"action": "add", "text": "Now", "in_minutes": 7})

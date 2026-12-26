@@ -299,7 +299,7 @@ class Bridge:
         if self.codex.alive and self.thread:
             return "" if self.told == say else self._told(say, fresh)
         await self.codex.stop(); await self.codex.start()
-        me = {"command": sys.executable, "args": ["-m", "pip_codex", "tools", "--data", str(self.store.dir)], "default_tools_approval_mode": "approve"}
+        me = {"command": sys.executable, "args": ["-m", "pip_codex", "tools", "--data", str(self.store.dir)], "default_tools_approval_mode": "approve", "startup_timeout_sec": 60}  # a slow computer needs a moment to start them
         opts = {"cwd": str(self.work), "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write", "developerInstructions": say, "config": {"mcp_servers.pip": me}}
         kept = self.store._read("thread.json") or {}; old = kept.get("id")
         r = None
