@@ -2,6 +2,8 @@
 name = "pip-codex"
 version = "0.7.0"
 description = "Connects your own Codex to Pip, a small face on your Android phone"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["aiohttp>=3.10", "cryptography>=43", "qrcode>=7"]

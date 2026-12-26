@@ -60,18 +60,18 @@ def test_proxy_for_websockets():
 # ---- where it runs, and what it is called
 def test_where(tmp_path):
     assert place.where({}, tmp_path, "thinkpad")["kind"] == ""
-    assert place.where({}, tmp_path, "1c204bdd6e10")["kind"] == ""  # a name alone proves nothing
+    assert place.where({}, tmp_path, "0a1b2c3d4e5f")["kind"] == ""  # a name alone proves nothing
     (tmp_path / ".dockerenv").touch()
-    assert place.where({}, tmp_path, "1c204bdd6e10")["kind"] == "container"
-    assert place.where({"https_proxy": "http://proxy:8080"}, tmp_path, "9655a5ce1e3e")["kind"] == "cloud"
+    assert place.where({}, tmp_path, "0a1b2c3d4e5f")["kind"] == "container"
+    assert place.where({"https_proxy": "http://proxy:8080"}, tmp_path, "a0b1c2d3e4f5")["kind"] == "cloud"
     assert "own computer" in place.words("cloud", tmp_path) and "restart policy" in place.words("container", tmp_path)
 
 
 def test_never_a_container_id_as_name(monkeypatch):
-    monkeypatch.setattr(naming, "_model", lambda: ""); monkeypatch.setattr(naming.socket, "gethostname", lambda: "1c204bdd6e10")
+    monkeypatch.setattr(naming, "_model", lambda: ""); monkeypatch.setattr(naming.socket, "gethostname", lambda: "0a1b2c3d4e5f")
     assert naming.computer("", "Codex") == "your computer" and naming.computer("Anna's laptop", "Codex") == "Anna's laptop, Codex"
-    monkeypatch.setattr(naming.socket, "gethostname", lambda: "omarchy")
-    assert naming.computer("", "Codex") == "omarchy, Codex"
+    monkeypatch.setattr(naming.socket, "gethostname", lambda: "workbench")
+    assert naming.computer("", "Codex") == "workbench, Codex"
     assert naming.JUNK.match("Standard PC (Q35 + ICH9, 2009)") and naming.JUNK.match("Google Compute Engine")
 
 
@@ -115,6 +115,7 @@ def test_no_user_systemd_falls_back(tmp_path, monkeypatch):
     def run(cmd, **k):
         calls.append(cmd[2:]); return subprocess.CompletedProcess(cmd, 1, "", "Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined")
     monkeypatch.setattr(compat, "detached", lambda cmd, log=None, **k: started.append(cmd))
+    monkeypatch.setattr(autostart.platform, "system", lambda: "Linux")
     how, why = autostart.install(Path("/py"), ["--folder", "/f"], tmp_path, "Linux", run, tmp_path)
     assert how == "detached" and "no systemd of its own" in why and started and started[0][-2:] == ["--kept", "detached"]
     assert autostart.desktop_path(tmp_path).exists() and not autostart.unit_path(tmp_path).exists()
@@ -248,7 +249,7 @@ def test_a_new_invitation_keeps_the_line(world, monkeypatch):
 
 @pytest.mark.skipif(not LIVE_RELAY, reason="needs a local relay")
 def test_goodbye_and_better_name(world, monkeypatch):
-    monkeypatch.setattr(naming, "_model", lambda: ""); monkeypatch.setattr(naming.socket, "gethostname", lambda: "9655a5ce1e3e")
+    monkeypatch.setattr(naming, "_model", lambda: ""); monkeypatch.setattr(naming.socket, "gethostname", lambda: "a0b1c2d3e4f5")
     async def fn(br, ph):
         assert ph.host == "your computer"
         world.store.name = "Anna's laptop"; ph2 = ph
