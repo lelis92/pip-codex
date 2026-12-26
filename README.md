@@ -23,6 +23,7 @@ You need: the Pip app (Android 13 or newer), [Codex](https://learn.chatgpt.com/d
 - **Pictures.** What Codex draws appears in the chat on your phone.
 - **Asks first.** Codex may write in `~/Pip` (change it with `--folder`). Commands that need more than that come to the phone as a question. Rules you have already allowed in your own Codex settings still apply.
 - **Cards, reminders and a list of what it follows for you.** "Remind me on Friday" is kept by the phone, so it comes even when this computer is off.
+- **Hands on the phone** (Pip 0.11 and later, tool `pip_phone`): open apps and links, play and steer music in any player, alarms and timers in the Clock, the calendar, torch, volume and battery, and, if you switch it on under Accessibility on the phone, tapping through other apps with a Stop sign on screen. The phone answers with what really happened and keeps its own limits: no settings, permission pages, lock screen or password fields, and no paying, sending, posting or deleting without your held press.
 - **Writes first.** It looks in a few times a day and speaks only when something is worth it. During those looks it can read but not change files, and every request for permission is refused. Set how often, and your quiet hours, in the app. Each look uses some of your Codex allowance.
 - **A personality.** `SOUL.md` in the data folder (`~/.local/share/pip-codex`) says who Pip is. Rewrite it as you like.
 

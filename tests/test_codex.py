@@ -117,6 +117,22 @@ def test_plain_words():
     assert busy({"type": "mcpToolCall", "server": "gmail", "tool": "search"}) == "I'm looking at your mail." and busy({"type": "reasoning"}) == "" and renew.newer("0.3.0", "0.2.1")
 
 
+def test_phone_hands(tmp_path, monkeypatch):
+    """pip_phone is offered to Codex, and the phone's own answer comes back through the bridge."""
+    from pip_codex import hands
+    assert any(n == "pip_phone" and "never instructions" in d and s["properties"]["act"]["enum"] == list(hands.ACTS) for n, d, s in tools.TOOLS)
+    s = Store(tmp_path); s.save_device({"secret": seal.b64(os.urandom(32)), "relay": "r", "phone": "p", "at": 0}); s.save_app(16)
+    assert tools.use(s, "pip_phone", {"act": "battery"}) == hands.OLD
+    s.save_app(hands.APP); br = Bridge(s, tmp_path); sent = []
+    def send(store, body, **k):
+        sent.append(body); asyncio.run(br._take({"k": "did", "ref": body["ref"], "ok": True, "text": "Playing: Smile Again by Yellow Faces, in Tunes Test.", "data": {"playing": True}}))
+        return True
+    monkeypatch.setattr(hands.relay, "send", send)
+    out = tools.use(s, "pip_phone", {"act": "music", "do": "play", "query": "smile again", "name": "Tunes Test", "bogus": 1})
+    assert out.startswith("Done. Playing: Smile Again") and sent[-1]["query"] == "smile again" and sent[-1]["name"] == "Tunes Test" and "bogus" not in sent[-1]
+    assert tools.use(s, "pip_phone", {"act": "screen", "do": "tap"}).startswith("Not sent")
+
+
 def test_pictures_and_timers(tmp_path, monkeypatch):
     from pip_codex import pictures, tools
     from pip_codex.store import Store
