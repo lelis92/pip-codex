@@ -3,7 +3,7 @@ import asyncio, base64, logging, mimetypes, os, random, sys, time, uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 import aiohttp
-from . import naming, proactive, relay, soul, tools
+from . import bells, naming, proactive, relay, soul, tools
 from .codex import Codex, CodexError
 from .seal import Channel, unb64
 from .store import Store
@@ -131,8 +131,15 @@ class Bridge:
         elif kind == "app":
             first = self.store.app() == 0; self.store.save_app(int(b["v"]))
             await self._tell({"k": "host", "name": naming.computer("", "Codex")}); await self._tell({"k": "prefs"} | self.store.prefs())
-            if first:
+            if first and int(b["v"]) < bells.APP:
                 self.queue.put_nowait(([{"type": "text", "text": proactive.HELLO}], False))
+        elif kind == "met":
+            name, wants = " ".join(str(b.get("name", "")).split())[:40], [" ".join(str(w).split())[:60] for w in (b.get("wants") or [])[:8]]
+            await asyncio.to_thread(soul.know, self.store.dir, name, wants)
+            if not b.get("spoke"):
+                self.queue.put_nowait(([{"type": "text", "text": proactive.met(name, wants)}], False))
+        elif kind == "alarms":
+            await asyncio.to_thread(bells.heard, self.store, b.get("items") or [])
         elif kind == "prefs":
             self.store.save_prefs(b)
         elif kind == "act":
