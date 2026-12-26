@@ -34,7 +34,8 @@ TOOLS = [
      _obj([], temperament={"type": "string", "enum": list(soul.TEMPERS)}, reach={"type": "string", "enum": ["quiet", "normal", "chatty"]}, remember=S, call_them=S)),
     ("pip_phone", hands.GUIDE, _obj(["act"], act={"type": "string", "enum": list(hands.ACTS)}, do={"type": "string", "enum": sorted({d for ds, _ in hands.ACTS.values() for d in ds})},
      name=S, link=S, query=S, text=S, at=S, end=S, minutes=N, days={"type": "integer"}, repeat=_list(S), place=S, level={"type": "integer"},
-     stream={"type": "string", "enum": ["media", "ring", "alarm"]}, target=S, direction={"type": "string", "enum": ["up", "down", "left", "right"]}, enter={"type": "boolean"}, approval=S)),
+     stream={"type": "string", "enum": ["media", "ring", "alarm"]}, target=S, direction={"type": "string", "enum": ["up", "down", "left", "right"]}, enter={"type": "boolean"}, approval=S,
+     to=S, cc=S, subject=S, body=S, id=S, account=S, guests=S, where={"type": "string", "enum": ["phone", "google"]}, zone=S, calendar=S)),
 ]
 
 
@@ -101,7 +102,7 @@ def use(store: Store, name: str, a: dict) -> str:
             return f"Not set: {e}"
     if name == "pip_phone":
         try:
-            return hands.phone(store, a.pop("act", ""), **{k: v for k, v in a.items() if k in ("do", "minutes", "days", "level", "enter", "repeat", *hands.ARGS)})
+            return hands.phone(store, a.pop("act", ""), **{k: v for k, v in a.items() if k in ("do", "minutes", "days", "level", "enter", "repeat", "body", *hands.ARGS)})
         except relay.RelayError as e:
             return f"Not sent: {e}"
     if name == "pip_show":
