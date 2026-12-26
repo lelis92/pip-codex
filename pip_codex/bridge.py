@@ -3,7 +3,7 @@ import asyncio, base64, logging, mimetypes, os, random, sys, time, uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 import aiohttp
-from . import bells, doing, hands, naming, proactive, relay, renew, soul, tools
+from . import bells, doing, hands, naming, plainly, proactive, relay, renew, soul, tools
 from .codex import Codex, CodexError
 from .seal import Channel, unb64
 from .store import Store
@@ -328,7 +328,7 @@ class Bridge:
             except (CodexError, OSError) as e:
                 log.warning("codex: %s", e)
                 if not quiet:
-                    await self._say(f"[[concerned]] Codex didn't manage that. It said: {e}")
+                    await self._say("[[concerned]] " + plainly.trouble(str(e)))
             finally:
                 self.turn = ""; self.quiet = False; await self._live({"k": "busy", "on": False, "how": "done"})
 

@@ -141,3 +141,9 @@ def test_pictures_and_timers(tmp_path, monkeypatch):
     def no(u): raise ValueError("nope")
     monkeypatch.setattr(pictures, "fetch", no); assert "Not shown: nope" in tools.use(s, "pip_show", {"url": "https://example.com"})
     assert "Planned, number" in tools.use(s, "pip_remind", {"action": "add", "text": "Now", "in_minutes": 7})
+
+
+def test_trouble_is_said_plainly():
+    from pip_codex import plainly
+    for e, part in (("You've hit your usage limit. Upgrade to Pro", "used up my thinking"), ("401 Unauthorized: please log in", "signed in"), ("stream disconnected before completion", "can't reach"), ("context window exceeded", "too long"), ("panicked at core.rs:12", "tangled up")):
+        said = plainly.trouble(e); assert part in said and e not in said
