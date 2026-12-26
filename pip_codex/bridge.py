@@ -394,7 +394,7 @@ class Bridge:
                 return await self._say("[[calm]] Fresh page. What's on your mind?")
             if word == "/stop":
                 return await self._interrupt()
-            feel = soul.MOODS.get(str(b.get("feel", ""))) if self.store.prefs()["own"] else None
+            feel = soul.mood_line(self.store.prefs(), str(b.get("feel", ""))) if self.store.prefs()["own"] else ""
             out = [{"type": "text", "text": text}] if text else []
             for f in b.get("files", [])[:10]:
                 if got := self._file(f):
@@ -403,7 +403,7 @@ class Bridge:
             if out and (ask := soul.nameless(self.store)):
                 out = [{"type": "text", "text": f"({ask})"}, *out]
             if out:
-                await self._hear(([{"type": "text", "text": f"(Pip's own mood just now: {feel}. Let it colour the words lightly; don't mention it.)"}] if feel else []) + out)
+                await self._hear(([{"type": "text", "text": f"({feel})"}] if feel else []) + out)
 
     def _file(self, f: dict) -> tuple[str, str] | None:
         got = self.parts.pop(str(f.get("f")), None)
@@ -426,7 +426,7 @@ class Bridge:
 
     async def _say(self, text: str, first: bool = False) -> None:
         mood, words = soul.feel(text)
-        await self._tell({"k": "say", "text": words, "at": int(time.time() * 1000), "first": first} | ({"mood": mood} if mood else {}), push=True)
+        await self._tell({"k": "say", "text": words, "at": int(time.time() * 1000), "first": first} | soul.marks(text), push=True)
 
     async def _picture(self, item: dict) -> None:
         """A finished picture, in pieces small enough for the relay."""
@@ -558,7 +558,7 @@ class Bridge:
             mood, words = soul.feel(i["text"])
             if not words:
                 return
-            i["at"] = time.monotonic(); extra = {"mood": mood} if mood else {}
+            i["at"] = time.monotonic(); extra = soul.marks(i["text"])
             if not i["mid"]:
                 i["mid"] = uuid.uuid4().hex; await self._tell({"k": "say", "text": words, "at": int(time.time() * 1000), "first": False} | extra, mid=i["mid"])
             else:
@@ -574,7 +574,7 @@ class Bridge:
                 return
             mood, words = soul.feel(text)
             if i.get("mid"):
-                await self._tell({"k": "edit", "of": i["mid"], "text": words, "final": True} | ({"mood": mood} if mood else {}), push=True)
+                await self._tell({"k": "edit", "of": i["mid"], "text": words, "final": True} | soul.marks(text), push=True)
             else:
                 await self._say(text)
         elif what == "item/completed" and p["item"]["type"] == "imageGeneration":

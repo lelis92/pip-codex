@@ -56,6 +56,7 @@ def script(text, body):
     if "touch " in text: return "exec_command", {"cmd": text[text.index("touch "):], "sandbox_permissions": "require_escalated", "justification": "You asked for this file."}
     if "stretch" in text and "already said" not in text: return "pip_remind", {"action": "add", "text": "Time to stretch.", "at": datetime.now().replace(second=0, microsecond=0).isoformat()}
     if "looking in on the user" in text: return "[[curious]] Nora still wants the boat photos."
+    if "rough day" in text: return "[[tender, hard day]] Oh. I'm right here."
     return "[[happy]] You said: " + text[-160:]
 
 
@@ -86,6 +87,9 @@ async def flow(fake):
         await ask("Remind me to stretch now."); await final(); b = await ph.get("say", when=lambda b: b.get("first")); print("NOW  ", b["text"]); assert "stretch" in b["text"]
         await ph.put({"k": "prefs", "temper": "grumpy"}); await asyncio.sleep(2); await ask("What did you just say to me?"); b = await final(); print("MOOD ", b.get("mood"), b["text"][:200])
         if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "Grumpy. You mutter" in said and "already said this to me" in said and "Porto to Lisbon" in said, "new temperament, old conversation"
+        await ph.put({"k": "say", "text": "I had a rough day.", "feel": "tender"}); b = await final(); print("SOFT ", b.get("mood"), b.get("day"), b["text"][:80])
+        assert (b.get("mood"), b.get("day"), b["text"]) == ("tender", "hard day", "Oh. I'm right here."), "the kind of day travels beside the feeling"
+        if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "no teasing" in said and "Grumpy. You mutter" in said, "soft wins over a grumpy temperament, which stays home"
         await br.codex.stop(); await ask("Still there after a restart?"); b = await final(); print("AGAIN", b["text"][:120])
         if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "Porto to Lisbon" in said and said.count("I changed who you are") == 1, "the conversation survives a restart"
         store.follow("Send Nora the boat photos", datetime.now().strftime("%Y-%m-%d")); br.queue.put_nowait(([{"type": "text", "text": proactive.PROMPT}], True)); b = await ph.get("say", "card", when=lambda b: b["k"] == "card" or b.get("first")); print("LOOK ", b["k"], b["text"][:300])
