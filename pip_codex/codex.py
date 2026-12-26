@@ -1,5 +1,6 @@
 """Talks to the Codex installed on this computer over its app-server. Codex keeps its own sign-in; nothing here ever sees it."""
-import asyncio, json, logging, shutil
+import asyncio, json, logging, time
+from . import compat
 
 log = logging.getLogger(__name__)
 
@@ -12,23 +13,26 @@ class Codex:
     def __init__(self, note, ask) -> None:
         self.note, self.ask = note, ask  # what to do with news, and with questions that need an answer
         self.proc: asyncio.subprocess.Process | None = None
-        self.waiting: dict[int, asyncio.Future] = {}; self.n = 0; self.jobs: set[asyncio.Task] = set()
+        self.waiting: dict[int, asyncio.Future] = {}; self.n = 0; self.jobs: set[asyncio.Task] = set(); self.heard = time.monotonic()
 
     @property
     def alive(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
 
     async def start(self) -> None:
-        exe = shutil.which("codex")
-        if not exe:
+        cmd = compat.codex()
+        if not cmd:
             raise CodexError("Codex is not installed on this computer, or not on the PATH")
-        self.proc = await asyncio.create_subprocess_exec(exe, "app-server", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024)
+        self.proc = await asyncio.create_subprocess_exec(*cmd, "app-server", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024, creationflags=compat.NO_WINDOW)
+        self.heard = time.monotonic()
         self._keep(self._read(self.proc))
         await self.call("initialize", {"clientInfo": {"name": "pip_codex", "title": "Pip", "version": "0.1.0"}}, 60)
         await self._write({"method": "initialized"})
 
     async def stop(self) -> None:
-        if self.alive:
+        if self.alive and compat.WINDOWS:
+            compat.kill_tree(self.proc.pid); await self.proc.wait()
+        elif self.alive:
             self.proc.terminate()
             try:
                 await asyncio.wait_for(self.proc.wait(), 5)
@@ -68,6 +72,7 @@ class Codex:
     async def _read(self, proc) -> None:
         try:
             while line := await proc.stdout.readline():
+                self.heard = time.monotonic()
                 try:
                     m = json.loads(line)
                 except ValueError:

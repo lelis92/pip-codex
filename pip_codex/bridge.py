@@ -1,9 +1,9 @@
 """The phone on one side, Codex on the other, and Pip in between."""
-import asyncio, base64, logging, mimetypes, os, random, sys, time, uuid
+import asyncio, base64, logging, mimetypes, os, re, shutil, sys, time, uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 import aiohttp
-from . import bells, doing, hands, naming, plainly, proactive, relay, renew, soul, tools
+from . import bells, compat, doing, hands, naming, place, plainly, proactive, relay, renew, soul, steady, tools
 from .codex import Codex, CodexError
 from .seal import Channel, unb64
 from .store import Store
@@ -47,30 +47,159 @@ def busy(item: dict) -> str:
     return doing.words(name) if name else ""
 
 
+
+def sleeping(line: str) -> bool:
+    """A line from logind saying the computer is about to sleep."""
+    return "PrepareForSleep" in line and "true" in line.split("PrepareForSleep", 1)[1]
+
+
+def _deathsig():
+    """A helper that holds a sleep delay must not outlive a bridge that was killed: Linux ends it with its parent.
+    Looked up before the fork, so that the child only makes one plain call."""
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        return lambda: prctl(1, 15)  # PR_SET_PDEATHSIG, SIGTERM
+    except (OSError, AttributeError):
+        return None
+
+
+def plain_net(e: BaseException) -> str:
+    if isinstance(e, asyncio.TimeoutError):
+        return "the relay did not answer in time"
+    if isinstance(e, aiohttp.ClientProxyConnectionError):
+        return f"could not reach the proxy: {e}"[:150]
+    if isinstance(e, aiohttp.ClientConnectorError):
+        return f"could not reach the relay: {getattr(e, 'os_error', e)}"[:150]
+    return f"{type(e).__name__}: {e}"[:150]
+
+
+SIGNED_OUT = re.compile(r"could not be refreshed|logged out|signed in to another account|sign in again|log ?in again|not (?:logged|signed) in|unauthori[sz]ed|\b401\b", re.I)
+STUCK = float(os.environ.get("PIP_CODEX_STUCK") or 1800)  # half an hour without a word from Codex and nobody being asked: it is stuck
+KEEP = {"systemd": "service", "launchd": "service", "windows": "service", "detached": "detached"}
+
+
 class Bridge:
     def __init__(self, store: Store, work: Path, renews: bool = True) -> None:
         self.renews, self.nudge, self.next = renews, asyncio.Event(), []  # next: the command of a newer version, once there is one
-        self.store, self.work = store, work
+        self.store, self.work, self.data = store, work, store.dir
         self.codex = Codex(self._note, self._ask); self.lock = asyncio.Lock()
         self.ws = None; self.ch: Channel | None = None
         self.thread = ""; self.told = ""  # the conversation, and the instructions it was opened with
         self.turn = ""; self.quiet = False; self.done: asyncio.Future | None = None
         self.items: dict[str, dict] = {}; self.asks: dict[str, tuple[asyncio.Future, set | None]] = {}
         self.queue: asyncio.Queue = asyncio.Queue(); self.parts: dict[str, dict[int, bytes]] = {}
+        self.since = time.time(); self.line = {"state": "starting", "since": time.time(), "why": ""}; self.codex_state = ""
+        self.leaving = asyncio.Event(); self.why = ""; self.drop = ""; self.asleep = False; self.woke = asyncio.Event()
+        self.where = place.where(); self.kept = os.environ.get("PIP_CODEX_KEPT", "session"); self.seen_ids: set[str] = set(); self.replaced: list[float] = []
+
+    # ---- staying up
+    async def run(self) -> None:
+        """Every part restarts by itself after a failure, with growing pauses, and never takes the others down.
+        Ends when a newer version is ready (self.next) or when asked to go (self.go)."""
+        parts = {"phone": self._phone, "pairing": self._pairing, "talk": self._talk, "clock": self._clock, "beat": self._beat, "wake": self._wake, "sleep": self._sleep}
+        jobs = [asyncio.create_task(self._steady(n, f)) for n, f in parts.items()]
+        keep, leave = asyncio.create_task(self._steady("update", self._keep, ends=True)), asyncio.create_task(self.leaving.wait())
+        try:
+            await asyncio.wait([keep, leave], return_when=asyncio.FIRST_COMPLETED)
+            if keep.done() and not keep.cancelled() and self.next:
+                self.why = "update"
+            if self.why:
+                await self._goodbye(self.why)
+        finally:
+            for j in [*jobs, keep, leave]:
+                j.cancel()
+            await asyncio.gather(*jobs, keep, leave, return_exceptions=True); await self.codex.stop(); self._beat_now()
+
+    def go(self, why: str = "off") -> None:
+        """Leave on purpose: switched off, asleep, updating, or stopped. The phone hears it, so it does not look like a fault."""
+        self.why = self.why or why; self.leaving.set()
+
+    async def _steady(self, name: str, f, ends: bool = False):
+        pause = steady.Pause(1.0, 300.0, 300.0)
+        while True:
+            began = time.monotonic()
+            try:
+                r = await f()
+                if ends:
+                    return r
+                raise RuntimeError("ended by itself")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.exception("%s failed", name); steady.note(self.data, "part failed", f"{name}: {type(e).__name__}: {e}")
+            await asyncio.sleep(pause.next(time.monotonic() - began))
+
+    def _beat_now(self) -> None:
+        steady.write(self.data, steady.ALIVE, {"pid": os.getpid(), "keeper": int(os.environ.get("PIP_CODEX_KEEPER") or 0), "kept": self.kept, "since": self.since, "at": time.time(),
+                                               "version": renew.VERSION, "line": self.line, "codex": self.codex_state, "place": self.where["kind"], "leaving": self.why})
+
+    async def _beat(self) -> None:
+        """Signs of life for the keeper and for doctor. Also where Windows hears that it should go, having no signals."""
+        while True:
+            self._beat_now()
+            bye = steady.read(self.data, steady.BYE)
+            if bye.get("pid") == os.getpid():
+                self.go(str(bye.get("why") or "off"))
+            keeper = int(os.environ.get("PIP_CODEX_KEEPER") or 0)
+            if keeper and not compat.WINDOWS and os.getppid() != keeper:  # the keeper is gone; the next one starts a bridge of its own
+                steady.note(self.data, "stopped", "its keeper was gone"); self.go("orphan")  # not on purpose, so no goodbye
+            await asyncio.sleep(1 if compat.WINDOWS else float(os.environ.get("PIP_CODEX_BEAT") or 15))
+
+    async def _wake(self) -> None:
+        """After sleep, or a jump of the clock, the old line is surely dead: drop it at once instead of waiting for it to time out."""
+        wall, mono = time.time(), time.monotonic()
+        while True:
+            await asyncio.sleep(2)
+            w, m = time.time(), time.monotonic()
+            if w - wall > 20 or m - mono > 20:
+                steady.note(self.data, "woke", f"after about {int(max(w - wall, m - mono))} s asleep"); self.asleep = False; self.woke.set()
+                if self.ws and not self.ws.closed:
+                    self.drop = "the computer woke from sleep"; await self.ws.close()
+            wall, mono = w, m
+
+    async def _sleep(self) -> None:
+        """On Linux, logind says when the computer is about to sleep. A short delay lock gives time to tell the phone."""
+        if not sys.platform.startswith("linux") or not shutil.which("gdbus") or not shutil.which("systemd-inhibit"):
+            return await asyncio.Event().wait()
+        while True:
+            p = await asyncio.create_subprocess_exec("systemd-inhibit", "--what=sleep", "--mode=delay", "--who=Pip for Codex", "--why=Telling the phone it is going to sleep",
+                                                     "gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1",
+                                                     stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, preexec_fn=_deathsig())
+            slept = False
+            try:
+                while line := await p.stdout.readline():
+                    if sleeping(line.decode(errors="replace")):
+                        slept = True; self.woke.clear(); self.asleep = True; steady.note(self.data, "stopped", "sleep"); await self._goodbye("sleep"); break
+            finally:
+                if p.returncode is None:
+                    p.terminate()  # lets the computer go to sleep
+                await p.wait()
+            if slept:
+                await self.woke.wait()
+            else:
+                await asyncio.sleep(3600)  # no system bus here
+
+    async def _goodbye(self, why: str) -> None:
+        """Tell the phone this is on purpose, then close the line with 'going away'."""
+        say = {"sleep": "sleep", "off": "off", "update": "update", "handover": "update", "stop": "stop"}.get(why)
+        ws, ch = self.ws, self.ch
+        if not say or not ch:
+            return
+        mid = uuid.uuid4().hex; body = {"k": "bye", "why": say, "at": int(time.time() * 1000)}
+        try:
+            if ws and not ws.closed:
+                await ws.send_json({"t": "put", "id": mid, "c": ch.seal(mid, body)}); await asyncio.sleep(.3); await ws.close(code=1001, message=b"going away")
+            else:
+                await asyncio.wait_for(asyncio.to_thread(relay.call, self.store.device()["relay"], ch, "put", {"id": mid, "c": ch.seal(mid, body)}), 5)
+        except Exception as e:
+            log.info("could not say goodbye: %s", type(e).__name__)
+
+    def _line(self, state: str, why: str = "") -> None:
+        if state != self.line["state"] or why != self.line["why"]:
+            self.line = {"state": state, "since": time.time() if state != self.line["state"] else self.line["since"], "why": why}; self._beat_now()
 
     # ---- the phone
-    async def run(self) -> None:
-        jobs = [asyncio.create_task(f()) for f in (self._phone, self._talk, self._clock, self._keep)]
-        try:
-            await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
-            for j in jobs:
-                if j.done():
-                    j.result()
-        finally:
-            for j in jobs:
-                j.cancel()
-            await asyncio.gather(*jobs, return_exceptions=True); await self.codex.stop()
-
     async def _keep(self) -> None:
         """Returns only when a newer version is ready and nothing is going on; then this one makes room."""
         wait = 90.0
@@ -94,74 +223,120 @@ class Bridge:
                 continue
             while self.turn or self.asks or self.parts or not self.queue.empty() or (self.done and not self.done.done()):
                 await asyncio.sleep(2)
-            self.next = cmd
+            self.next = cmd; steady.write(self.data, steady.NEXT, {"cmd": cmd})
             return
 
     def _half(self) -> dict:
-        return {"k": "half", "v": renew.VERSION, "of": "Codex"} | ({} if self.renews and renew.way() else {"how": "hand"})
+        keep = self.where["kind"] or KEEP.get(self.kept, "session")
+        return {"k": "half", "v": renew.VERSION, "of": "Codex", "keep": keep} | ({} if self.renews and renew.way() else {"how": "hand"})
 
     async def _who(self) -> None:
         await self._tell(self._half()); await self._tell({"k": "you", "name": soul.called(self.store.dir)})
 
-    async def _phone(self) -> None:
-        wait = 1.0
+    def _host(self) -> str:
+        return naming.computer(self.store.name, "Codex")
+
+    async def _pairing(self) -> None:
+        """Finish an invitation while the old line stays up. Invitations run out by themselves."""
         while True:
             if self.store.invite():
                 try:
                     await asyncio.to_thread(relay.try_finish, self.store)
                 except relay.RelayError as e:
                     log.info("pairing: %s", e)
+            await asyncio.sleep(2)
+
+    async def _phone(self) -> None:
+        pause = steady.Pause(1.0, 60.0, 60.0); noted = ""
+        while True:
             dev = self.store.device()
             if not dev:
-                await asyncio.sleep(1.5); continue
-            began = time.monotonic()
+                self._line("unpaired"); await asyncio.sleep(1.5); continue
+            if self.asleep:
+                self._line("asleep"); await self.woke.wait()
+            began = time.monotonic(); self.drop = ""; why = ""
             try:
-                await self._listen(dev)
+                why = await self._listen(dev)
+            except aiohttp.WSServerHandshakeError as e:
+                why = "the relay no longer knows this pairing; the phone ended it or it ran out" if e.status in (401, 403) else f"the relay answered {e.status}"
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as e:
-                log.info("connection: %s", type(e).__name__)
+                why = plain_net(e)
             finally:
                 self.ws = None
-            wait = 1.0 if time.monotonic() - began > 60 else min(wait * 2, 60)
-            if self.store.device() == dev:
-                await asyncio.sleep(wait * random.uniform(.7, 1.3))
+            up = time.monotonic() - began
+            if why != noted or up > 60:
+                steady.note(self.data, "line lost", why); noted = why
+            self._line("trying", why); log.info("connection: %s", why)
+            wait = pause.next(up)
+            if why.startswith("another copy"):
+                now = time.time(); self.replaced = [t for t in self.replaced if now - t < 600] + [now]
+                wait = max(wait, 600.0 if len(self.replaced) >= 3 else 20.0)
+            if self.store.device() == dev and not self.drop.startswith("the computer woke") and not self.asleep:
+                await asyncio.sleep(wait)
 
-    async def _listen(self, dev: dict) -> None:
+    async def _listen(self, dev: dict) -> str:
+        """Holds the line until it ends. Returns why it ended, in plain words."""
         self.ch = ch = Channel(unb64(dev["secret"]))
         head = {"authorization": f"Bearer {ch.agent_token}", "x-pip-peer": ch.phone_hash, "user-agent": "pip-codex/0.1"}
-        async with aiohttp.ClientSession(trust_env=True) as s, s.ws_connect(f"{dev['relay'].replace('http', 'ws', 1)}/v1/{ch.room}?role=agent", headers=head, max_msg_size=2_000_000, timeout=aiohttp.ClientWSTimeout(ws_close=5)) as ws:
-            self.ws = ws; log.info("connected to %s", dev["phone"]); watch = asyncio.create_task(self._pulse(ws, dev))
+        url = f"{dev['relay'].replace('http', 'ws', 1)}/v1/{ch.room}?role=agent"
+        async with aiohttp.ClientSession(trust_env=True) as s:
+            ws = await asyncio.wait_for(s.ws_connect(url, headers=head, proxy=compat.proxy(url), max_msg_size=2_000_000, timeout=aiohttp.ClientWSTimeout(ws_close=5)), 40)
+            async with ws:
+                self.ws = ws; log.info("connected to %s", dev["phone"]); self._line("connected"); watch = asyncio.create_task(self._pulse(ws, dev))
+                try:
+                    await self._named()
+                    async for m in ws:
+                        self.heard = time.monotonic()
+                        if m.type == aiohttp.WSMsgType.TEXT and m.data != "pong":
+                            try:
+                                f = m.json()
+                            except ValueError:
+                                continue
+                            await self._frame(ws, f)
+                finally:
+                    watch.cancel()
+                code = ws.close_code
+        return self.drop or {4001: "another copy of Pip with the same pairing took the line", 4004: "the phone ended the pairing", 1009: "a message was too big"}.get(code, f"the relay closed the line ({code})")
+
+    async def _named(self) -> None:
+        """A better name for this computer reaches the phone on the next connection, not only after an app update."""
+        name = self._host()
+        if self.store.app() and (self.store._read("host.json") or {}).get("name") != name:
+            await self._tell({"k": "host", "name": name})
             try:
-                async for m in ws:
-                    self.heard = time.monotonic()
-                    if m.type == aiohttp.WSMsgType.TEXT and m.data != "pong":
-                        await self._frame(ws, m.json())
-            finally:
-                watch.cancel()
+                self.store._write("host.json", {"name": name})
+            except OSError:
+                pass
 
     async def _pulse(self, ws, dev: dict) -> None:
-        self.heard = time.monotonic(); n = 0
+        self.heard = time.monotonic(); n = 0; sending = None
         while not ws.closed:
             await asyncio.sleep(2); n += 1
-            if self.store.device() != dev or self.store.invite():
-                return await ws.close()
-            await asyncio.to_thread(relay.send_left, self.store)
-            if n % 12 == 0:
-                if time.monotonic() - self.heard > 70:
-                    return await ws.close()
+            if self.store.device() != dev:
+                self.drop = "a new pairing took its place"; return await ws.close()
+            if not sending or sending.done():
+                sending = asyncio.create_task(asyncio.to_thread(relay.send_left, self.store))
+            if n % 7 == 0:
+                if time.monotonic() - self.heard > 45:
+                    self.drop = "no answer from the relay for 45 seconds"; return await ws.close()
                 await ws.send_str("ping")
 
     async def _frame(self, ws, m: dict) -> None:
         if m.get("t") == "gone":
-            self._forget(); return await ws.close()
+            self._forget(); self.drop = "the phone ended the pairing"; return await ws.close()
         if m.get("t") != "msg":
             return
         seen = self.store.seen()
-        if m["id"] not in seen:
+        if m["id"] not in seen and m["id"] not in self.seen_ids:
             try:
                 await self._take(self.ch.open(m["id"], m["c"]))
             except Exception:
                 log.exception("could not handle a message")
-            self.store.save_seen([*seen, m["id"]])
+            self.seen_ids = {*list(self.seen_ids)[-400:], m["id"]}
+            try:
+                self.store.save_seen([*seen, m["id"]])
+            except OSError as e:  # a full disk: remember it here, and still say it arrived, or it would come back for ever
+                log.warning("could not write down a message as seen: %s", e)
         await ws.send_json({"t": "ack", "n": m["n"]})
 
     def _forget(self) -> None:
@@ -182,7 +357,9 @@ class Bridge:
         elif kind == "app":
             first = self.store.app() == 0; self.store.save_app(int(b["v"]))
             await self._who()
-            await self._tell({"k": "host", "name": naming.computer("", "Codex")}); await self._tell({"k": "prefs"} | self.store.prefs())
+            await self._tell({"k": "host", "name": self._host()})
+            if self.store._read("prefs.json"):  # a new computer has no choices yet; the phone keeps its own instead of getting the defaults
+                await self._tell({"k": "prefs"} | self.store.prefs())
             if first and int(b["v"]) < bells.APP:
                 self.queue.put_nowait(([{"type": "text", "text": proactive.HELLO}], False))
         elif kind == "met":
@@ -325,8 +502,16 @@ class Bridge:
             parts, quiet = await self.queue.get()
             try:
                 await self._once(parts, quiet)
-            except (CodexError, OSError) as e:
+                if self.codex_state:
+                    self.codex_state = ""; self._beat_now()
+            except Exception as e:  # one failed answer never stops the next one
+                if not isinstance(e, (CodexError, OSError)):
+                    log.exception("codex")
                 log.warning("codex: %s", e)
+                if SIGNED_OUT.search(str(e)):
+                    if self.codex_state != "signed out":
+                        steady.note(self.data, "codex signed out", str(e))
+                    self.codex_state = "signed out"; self._beat_now()
                 if not quiet:
                     await self._say("[[concerned]] " + plainly.trouble(str(e)))
             finally:
@@ -344,7 +529,13 @@ class Bridge:
         safe = {"type": "readOnly"} if quiet else {"type": "workspaceWrite", "writableRoots": [str(self.work)]}
         r = await self.codex.call("turn/start", {"threadId": self.thread, "input": parts, "sandboxPolicy": safe, "approvalPolicy": "on-request"})
         self.turn = r["turn"]["id"]
-        turn = await self.done
+        while True:  # a Codex that is alive but says nothing for very long, with nobody being asked, is stuck
+            try:
+                turn = await asyncio.wait_for(asyncio.shield(self.done), min(60.0, STUCK)); break
+            except asyncio.TimeoutError:
+                if not self.asks and time.monotonic() - self.codex.heard > STUCK:
+                    steady.note(self.data, "codex stuck", f"no word for {int(STUCK / 60)} minutes"); await self.codex.stop()
+                    raise CodexError("Codex stopped answering") from None
         if turn.get("status") == "failed":
             raise CodexError(str((turn.get("error") or {}).get("message") or "something went wrong")[:300])
         if quiet and self.last and "[SILENT]" not in self.last:
@@ -440,16 +631,23 @@ class Bridge:
             await asyncio.sleep(15)
             if not self.store.device() or not self.store.app():
                 continue
-            now = datetime.now().astimezone(); r = tools.reminders(self.store); say, keep = due(r["items"], now)
-            if say:
-                self.store._write("reminders.json", r | {"items": keep})
-                for i in say:
-                    await self._say(i["text"], first=True); self.store.said(i["text"])
-                self.store._write("untold.json", [*(self.store._read("untold.json") or []), *(i["text"] for i in say)][-10:])
-            p = self.store.prefs(); hours = proactive.times(p).split()[1].split(","); slot = now.strftime("%Y-%m-%d %H")
-            if str(now.hour) in hours and now.minute >= 10 and slot != looked:
-                looked = slot; log.info("looking in")
-                self.queue.put_nowait(([{"type": "text", "text": proactive.ask(p)}], True))
+            try:
+                looked = await self._tick(looked)
+            except Exception as e:  # one bad reminder must not stop the others
+                log.exception("clock"); steady.note(self.data, "part failed", f"clock: {type(e).__name__}: {e}")
+
+    async def _tick(self, looked: str) -> str:
+        now = datetime.now().astimezone(); r = tools.reminders(self.store); say, keep = due(r["items"], now)
+        if say:
+            self.store._write("reminders.json", r | {"items": keep})
+            for i in say:
+                await self._say(i["text"], first=True); self.store.said(i["text"])
+            self.store._write("untold.json", [*(self.store._read("untold.json") or []), *(i["text"] for i in say)][-10:])
+        p = self.store.prefs(); hours = proactive.times(p).split()[1].split(","); slot = now.strftime("%Y-%m-%d %H")
+        if str(now.hour) in hours and now.minute >= 10 and slot != looked:
+            looked = slot; log.info("looking in")
+            self.queue.put_nowait(([{"type": "text", "text": proactive.ask(p)}], True))
+        return looked
 
 
 def forget(store: Store) -> None:
