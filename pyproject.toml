@@ -1,6 +1,6 @@
 [project]
 name = "pip-codex"
-version = "0.5.0"
+version = "0.6.0"
 description = "Connects your own Codex to Pip, a small face on your Android phone"
 readme = "README.md"
 requires-python = ">=3.11"
