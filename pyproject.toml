@@ -1,6 +1,6 @@
 [project]
 name = "pip-codex"
-version = "0.8.1"
+version = "0.9.0"
 description = "Connects your own Codex to Pip, a small face on your Android phone"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]

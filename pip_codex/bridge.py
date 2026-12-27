@@ -212,13 +212,14 @@ class Bridge:
             if not self.renews or not dev or not renew.way():
                 continue
             try:
-                async with aiohttp.ClientSession(trust_env=True) as s, s.get(dev["relay"] + "/halves.json", timeout=aiohttp.ClientTimeout(total=20)) as r:
-                    there = str((await r.json(content_type=None)).get("codex", "0")) if r.status == 200 else "0"
-            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, AttributeError):
+                st = await asyncio.to_thread(renew.statement, dev["relay"], self.data)
+            except renew.signed.Refused as e:  # a statement nobody signed, an old one again, or a cut-off answer: keep this version
+                renew.refused(self.data, str(e)); continue
+            if st is None:
                 wait = 1800.0; continue
-            if not renew.newer(there):
+            if not renew.newer(st["version"]):
                 continue
-            cmd = await renew.fetch()
+            cmd = await renew.fetch(st, self.data)
             if not cmd:
                 continue
             while self.turn or self.asks or self.parts or not self.queue.empty() or (self.done and not self.done.done()):

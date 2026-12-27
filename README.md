@@ -51,9 +51,9 @@ A small keeper starts the bridge and starts it again after a crash or a hang, wi
 
 ## Updating
 
-It updates itself: a few times a day it asks the relay for the newest version number, fetches it from this repository, checks that it starts, and restarts when nothing is going on. That means it runs new code from here without asking. Add `--no-update` to `run`, `connect` or `autostart` to do it by hand instead.
+It updates itself, but only to versions the maintainer signed. A few times a day it reads the signed release statement on the relay, fetches exactly the commit it names from this repository, checks every file against the statement before anything is built or run, installs and tries it to the side, and restarts when nothing is going on. A change nobody signed is never installed; when something does not check out, this version keeps running and `pip-codex doctor` says why. Add `--no-update` to `run`, `connect` or `autostart` to do it by hand instead.
 
-By hand: `uvx --refresh --from git+https://github.com/lelis92/pip-codex pip-codex repair`. The phone stays connected; no new link is needed.
+By hand: `uvx --refresh --from git+https://github.com/lelis92/pip-codex pip-codex repair` installs the newest signed version. The phone stays connected; no new link is needed. `uv tool install --force git+https://github.com/lelis92/pip-codex@<commit>` installs any commit you choose.
 
 ## Privacy
 

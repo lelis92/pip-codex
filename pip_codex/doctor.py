@@ -78,13 +78,28 @@ def facts(store: Store) -> dict:
     f["others"] = others(d, mine)
     if f["starts"] == "systemd" and platform.system() == "Linux":
         f["systemd"] = autostart.systemctl("is-active", "pip-codex")[1]
+    f["newest"], f["unsigned"], f["update"] = "", "", renew.told(d)
     if dev:
+        blob = renew.signed.get(dev["relay"].rstrip("/") + renew.signed.PATH[renew.HALF], 8)
         try:
-            with urllib.request.urlopen(dev["relay"] + "/halves.json", timeout=8) as r:
-                f["newest"] = str(json.load(r).get("codex", ""))
-        except Exception:
-            f["newest"] = ""
+            if blob is not None:
+                st = renew.signed.read(blob, renew.HALF); renew.signed.check_sequence(st, d / renew.LEDGER); f["newest"] = st["version"]
+        except renew.signed.Refused as e:
+            f["unsigned"] = str(e)
     return f
+
+
+def updates(f: dict) -> str:
+    """One sentence on updates: they come only signed, and why the last one was not taken, if it was not."""
+    u = f.get("update") or {}
+    if not f["way"]:
+        return "Updates: by hand, since this copy was not installed with uv."
+    if f.get("unsigned"):
+        return f"Updates: the relay's release statement does not check out ({f['unsigned']}), so nothing is installed from it and this version keeps running."
+    if u.get("refused"):
+        return (f"Updates: version {u.get('offered') or 'a new version'} was offered but not taken, because {u['refused']}. This version keeps running and"
+                " tries again in a few hours; nothing needs doing unless it lasts after the next release.")
+    return "Updates: only versions signed by the maintainer" + (f"; {u['version']} came in on {_when(float(u.get('at') or 0))}." if u.get("version") else ".")
 
 
 def state(f: dict) -> str:
@@ -139,6 +154,7 @@ def cause(f: dict) -> str:
 def report(f: dict) -> str:
     a, k = f["alive"], f["keeper"]; out = ["Pip for Codex: " + state(f), ""]
     out.append(f"Version: {f['version']}" + (f" (newest is {f['newest']})" if f.get("newest") and renew.newer(f["newest"]) else "") + (f", run by uv {f['way']}" if f["way"] else ""))
+    out.append(updates(f))
     if f["running"]:
         out.append(f"Running: yes, since {_when(float(a.get('since') or k.get('since') or 0))}" + (f", process {a.get('pid')}" if a else " (no sign of life yet)"))
     else:

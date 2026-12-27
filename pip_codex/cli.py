@@ -62,7 +62,7 @@ def keep(store: Store, o, wait: bool = True) -> None:
 
 def settle(store: Store, o, out=print) -> str:
     """Install the steady version and start it with the computer. Safe to run again. Returns how it is now kept, or nothing."""
-    py, why = renew.install()
+    py, why = renew.install((store.device() or {}).get("relay") or o.relay, store.dir)
     if not py:
         out(f"Could not install it for good: {why}"); return ""
     how, why = autostart.install(py, _pass(o), store.dir)
