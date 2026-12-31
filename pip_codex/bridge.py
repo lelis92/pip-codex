@@ -396,6 +396,7 @@ class Bridge:
             if word == "/stop":
                 return await self._interrupt()
             feel = soul.mood_line(self.store.prefs(), str(b.get("feel", ""))) if self.store.prefs()["own"] else ""
+            feel = " ".join(x for x in (feel, soul.box_line(self.store.prefs(), b.get("life", ""))) if x)
             out = [{"type": "text", "text": text}] if text else []
             for f in b.get("files", [])[:10]:
                 if got := self._file(f):

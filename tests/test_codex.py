@@ -41,6 +41,13 @@ def test_due():
     assert [i["id"] for i in say] == [1, 2] and [i["id"] for i in keep] == [1, 3] and now < datetime.fromisoformat(keep[0]["at"]) <= now + timedelta(days=1)
 
 
+def test_his_days_only_when_the_phone_sends_a_line():
+    from pip_codex import soul
+    line = "Your own days in your box (the phone's record; made up and that's fine; add nothing): Today: He is learning to wink."
+    assert soul.box_line({"own": True}, line).startswith(line) and "real or alive" in soul.box_line({"own": True}, line)
+    assert soul.box_line({"own": True}, "") == "" and soul.box_line({"own": False}, line) == "" and len(soul.box_line({"own": True}, "x" * 5000)) < 1100
+
+
 def test_tools(tmp_path):
     s = Store(tmp_path); assert "not sent" in tools.use(s, "pip_card", {"kind": "train", "title": "Lisbon"})
     assert "passed" in tools.use(s, "pip_remind", {"action": "add", "text": "x", "at": "2020-01-01T10:00"})
@@ -57,11 +64,12 @@ def script(text, body):
     if "stretch" in text and "already said" not in text: return "pip_remind", {"action": "add", "text": "Time to stretch.", "at": datetime.now().replace(second=0, microsecond=0).isoformat()}
     if "looking in on the user" in text: return "[[curious]] Nora still wants the boat photos."
     if "rough day" in text: return "[[tender, hard day]] Oh. I'm right here."
+    if "test our words:" in text: return "[[annoyed, " + text.split("test our words:", 1)[1].strip() + "]] I heard you."
     return "[[happy]] You said: " + text[-160:]
 
 
 async def flow(fake):
-    data, work = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()); store = Store(data); br = Bridge(store, work); job = asyncio.create_task(br.run())
+    data, work = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()); store = Store(data); br = Bridge(store, work, renews=fake is None); job = asyncio.create_task(br.run())
     done = lambda b: b.get("final") or (b["k"] == "say" and not b.get("first"))
     async def ask(t): await ph.put({"k": "say", "text": t})
     async def final(): return await ph.get("edit", when=lambda b: b["final"])
@@ -81,17 +89,24 @@ async def flow(fake):
         pic = b"".join(parts[i] for i in sorted(parts)); print("DRAW ", len(pic), b["media"]["mime"]); assert len(pic) == b["media"]["size"] and (pic == PNG if fake else len(pic) > 10_000)
         if not fake: await final()
         for answer in ("deny", "once"):
-            f = Path.home() / f"pip-codex-test-{os.getpid()}"; await ask(f"Run exactly this, asking for permission if you need it: touch {f}"); b = await ph.get("ask"); print("ASK  ", b["kind"], b["text"][:200])
+            f = data / f"pip-codex-test-{os.getpid()}"; await ask(f"Run exactly this, asking for permission if you need it: touch {f}"); b = await ph.get("ask"); print("ASK  ", b["kind"], b["text"][:200])
             await ph.put({"k": "answer", "ref": b["ref"], "value": "always"}); assert not (await ph.get("settled"))["ok"], "only offered choices count"
             await ph.put({"k": "answer", "ref": b["ref"], "value": answer}); assert (await ph.get("settled"))["ok"]; b = await final(); print(answer.upper(), b["text"][:160]); made = f.exists(); f.unlink(missing_ok=True); assert made == (answer == "once")
         await ask("Remind me to stretch now."); await final(); b = await ph.get("say", when=lambda b: b.get("first")); print("NOW  ", b["text"]); assert "stretch" in b["text"]
         await ph.put({"k": "prefs", "temper": "grumpy"}); await asyncio.sleep(2); await ask("What did you just say to me?"); b = await final(); print("MOOD ", b.get("mood"), b["text"][:200])
-        if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "Grumpy. You mutter" in said and "already said this to me" in said and "Porto to Lisbon" in said, "new temperament, old conversation"
+        # an older phone may still choose Grumpy: since 0.26 it is Dry (moods come by themselves, FEELINGS.md)
+        if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "Deadpan" in said and "Grumpy. You mutter" not in said and "already said this to me" in said and "Porto to Lisbon" in said, "new temperament, old conversation"
         await ph.put({"k": "say", "text": "I had a rough day.", "feel": "tender"}); b = await final(); print("SOFT ", b.get("mood"), b.get("day"), b["text"][:80])
         assert (b.get("mood"), b.get("day"), b["text"]) == ("tender", "hard day", "Oh. I'm right here."), "the kind of day travels beside the feeling"
-        if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "no teasing" in said and "Grumpy. You mutter" in said, "soft wins over a grumpy temperament, which stays home"
+        if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "no teasing" in said and "Deadpan" in said, "soft wins over a dry temperament, which stays home"
+        thread = br.thread
         await br.codex.stop(); await ask("Still there after a restart?"); b = await final(); print("AGAIN", b["text"][:120])
+        assert br.thread == thread, "the paired conversation resumes rather than starting over"
         if fake: said = json.dumps(fake[-1], ensure_ascii=False); assert "Porto to Lisbon" in said and said.count("I changed who you are") == 1, "the conversation survives a restart"
+        if fake:
+            for word in ("unkind", "cruel", "sorry", "half sorry", "kind"):
+                await ask("test our words: " + word); b = await final()
+                assert (b.get("us"), b.get("mood"), b["text"]) == (word, "annoyed", "I heard you.")
         store.follow("Send Nora the boat photos", datetime.now().strftime("%Y-%m-%d")); br.queue.put_nowait(([{"type": "text", "text": proactive.PROMPT}], True)); b = await ph.get("say", "card", when=lambda b: b["k"] == "card" or b.get("first")); print("LOOK ", b["k"], b["text"][:300])
     finally:
         job.cancel(); await asyncio.gather(job, return_exceptions=True)
@@ -102,7 +117,7 @@ def test_with_a_fake_model(monkeypatch, tmp_path):
     import fake_model
     async def go():
         run, port = await fake_model.serve(script)
-        (tmp_path / "config.toml").write_text(f'model = "fake"\nmodel_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\nwire_api = "responses"\n')
+        (tmp_path / "config.toml").write_text(fake_model.config(port))
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         try: await flow(fake_model.seen)
         finally: await run.cleanup()

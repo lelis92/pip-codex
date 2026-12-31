@@ -1,8 +1,20 @@
 """A scripted stand-in for the AI, so the real Codex program can be exercised without using anyone's allowance."""
 import json, uuid
+from pathlib import Path
+import pip_codex
 from aiohttp import web
 
 seen: list[dict] = []
+
+
+def config(port: int) -> str:
+    text = f'model = "fake"\nmodel_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "http://127.0.0.1:{port}/v1"\nwire_api = "responses"\n'
+    source = Path(__file__).resolve().parents[1]
+    if Path(pip_codex.__file__).resolve().parent.parent == source:
+        # Codex sanitizes MCP's environment: a checkout's PYTHONPATH is not inherited.
+        # Installed users don't need this. Give only the test MCP child access to this checkout.
+        text += '\n[mcp_servers.pip.env]\nPYTHONPATH = ' + json.dumps(str(source)) + '\n'
+    return text
 
 
 def _tool(body: dict, name: str) -> dict:
